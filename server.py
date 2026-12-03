@@ -1382,6 +1382,49 @@ class ExamHandler(BaseHTTPRequestHandler):
                 self.send_json({"status": "error", "error": str(error)}, status=500)
             return
 
+        elif path == "/api/vuelos/excel_acumulado":
+            try:
+                import vuelos_excel_service
+
+                payload = json.loads(body.decode("utf-8"))
+                report_date = payload.get("report_date")
+                records = payload.get("records")
+                filename = payload.get("filename")
+                if not report_date:
+                    raise ValueError("Falta la fecha operativa del informe (report_date)")
+                if not isinstance(records, list) or len(records) == 0:
+                    raise ValueError("No hay vuelos para añadir al Excel continuo")
+
+                result = vuelos_excel_service.append_day_to_master_excel(
+                    report_date=report_date,
+                    records=records,
+                    filename=filename,
+                    base_dir=BASE_DIR,
+                )
+                saved_path = result["path"]
+                explorer_opened = reveal_file_in_explorer(saved_path)
+                downloads_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+                if not os.path.isdir(downloads_dir):
+                    downloads_dir = os.path.join(os.path.expanduser("~"), "Descargas")
+                location = "Descargas" if os.path.normcase(os.path.dirname(saved_path)) == os.path.normcase(os.path.abspath(downloads_dir)) else "Informes_Vuelos"
+                self.send_json({
+                    "status": "ok",
+                    "archivo": result["filename"],
+                    "filename": result["filename"],
+                    "ruta": saved_path,
+                    "carpeta": os.path.dirname(saved_path),
+                    "ubicacion": location,
+                    "explorer_opened": explorer_opened,
+                    "report_date": result["report_date"],
+                    "rows_added": result["rows_added"],
+                    "total_rows": result["total_rows"],
+                })
+            except (ValueError, json.JSONDecodeError) as error:
+                self.send_json({"status": "error", "error": str(error)}, status=400)
+            except OSError as error:
+                self.send_json({"status": "error", "error": str(error)}, status=500)
+            return
+
         elif path == "/api/vuelos/guardar_imagen":
             try:
                 filename = urllib.parse.unquote(self.headers.get("X-Filename", ""))

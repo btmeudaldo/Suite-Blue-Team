@@ -585,9 +585,10 @@ test('formatAlumnoCell and formatInstructorCell return short identifiers and res
 test('Información column replaces Ruta and formatFlightInfoCell strips N/A and parentheses', () => {
   const formatInfo = context.formatFlightInfoCell;
 
-  // Normal flight: displays cleaned route
+  // Normal flight: displays cleaned route and never leaks stray '->'
   assert.equal(formatInfo({ isCancelled: false, route: 'GCXO -> GCHI -> GCXO' }), 'GCXO-GCHI-GCXO');
   assert.equal(formatInfo({ isCancelled: false, route: 'N/A' }), '—');
+  assert.equal(formatInfo({ isCancelled: false, route: ' -> ' }), '—');
 
   // Cancelled flight with N/A and parentheses: strips them completely
   assert.equal(formatInfo({ isCancelled: true, route: 'N/A', cancellationReason: '(Meteorología adversa)' }), 'Meteorología adversa');
@@ -964,6 +965,158 @@ test('differences image exports sorted by registration first and student second'
   assert.equal(sorted[4].flight.registration, 'EC-XYZ');
   assert.equal(context.formatAlumnoCell(sorted[4].flight), 'LANSO');
 });
+
+test('parseVoladoExcel assigns student as PIC and passenger (PAX) as instructor in Time Building flights', () => {
+  context.XLSX = {
+    read: () => ({ SheetNames: ['Flights'], Sheets: { Flights: {} } }),
+    utils: {
+      sheet_to_json: () => [
+        [
+          '#', 'Registration', 'Model', 'Base', 'Departure', 'Arrival', 'Date',
+          'Start (LT)', 'Taxi (LT)', 'End (LT)', 'Flight type',
+          'Code name', 'First name', 'Last name', 'Function',
+          'Code name', 'First name', 'Last name', 'Function'
+        ],
+        [
+          '4401999', 'EC-NNX', '172F', 'TFS', 'GCTS', 'GCXO', new Date('2026-12-01T09:00:00Z'),
+          new Date('2026-12-01T09:00:00Z'), new Date('2026-12-01T09:00:00Z'), new Date('2026-12-01T11:00:00Z'), 'Time Building',
+          'MDASI', 'Marco Antonio', 'Da Silva', 'PIC',
+          'GMART', 'Georgina', 'Martinez Esteve', 'PAX'
+        ]
+      ]
+    }
+  };
+  const [flight] = context.parseVoladoExcel(new ArrayBuffer(0));
+  assert.equal(flight.studentCode, 'MDASI');
+  assert.equal(flight.instructorCode, 'GMART');
+  assert.equal(flight.passengerCode, 'GMART');
+  assert.equal(context.formatInstructorCell(flight), 'GMART');
+  assert.equal(context.formatAlumnoCell(flight), 'MDASI');
+});
+
+test('matchFlightsAndCalculateDeviations preserves passenger instructor on Time Building flights without catalog match', () => {
+  const bookings = [{
+    bookingId: 'tb-book-1',
+    flightNumber: '4402001',
+    registration: 'EC-NNA',
+    dateBegin: new Date('2026-12-01T10:00:00Z'),
+    dateEnd: new Date('2026-12-01T12:00:00Z'),
+    scheduledMinutes: 120,
+    flightType: 'Rental',
+    pilotName: 'ALUMNO TB',
+    pilotCode: 'ALUTB',
+    studentName: 'ALUMNO TB',
+    studentCode: 'ALUTB',
+    instructorName: '',
+    instructorCode: '',
+    passengerName: 'INSTRUCTOR EXTERNO',
+    passengerCode: 'IEXT1'
+  }];
+  const flights = [{
+    flightNumber: '4402001',
+    registration: 'EC-NNA',
+    departure: 'GCTS',
+    arrival: 'GCTS',
+    date: new Date('2026-12-01T10:00:00Z'),
+    start: new Date('2026-12-01T10:00:00Z'),
+    end: new Date('2026-12-01T12:00:00Z'),
+    blockMinutes: 120,
+    flightType: 'Rental',
+    studentName: 'ALUMNO TB',
+    studentCode: 'ALUTB',
+    pilotName: 'ALUMNO TB',
+    pilotCode: 'ALUTB',
+    instructorName: '',
+    instructorCode: '',
+    passengerName: '',
+    passengerCode: ''
+  }];
+
+  const [matched] = matchFlights(bookings, flights);
+  assert.equal(matched.studentCode, 'ALUTB');
+  assert.equal(matched.instructorCode, 'IEXT1');
+  assert.equal(matched.passengerCode, 'IEXT1');
+  assert.equal(context.formatInstructorCell(matched), 'IEXT1');
+});
+
+test('export dropdown includes Excel Continuo option and posts to /api/vuelos/excel_acumulado', () => {
+  assert.match(source, /handleExportOption\('excel_continuo'\)/);
+  assert.match(source, /Excel Continuo \(Añadir día\)/);
+  assert.match(source, /\/api\/vuelos\/excel_acumulado/);
+  assert.match(source, /linkedGroupId:\s*f\.linkedGroupId/);
+});
+
+test('parseVoladoExcel detects instructor in First/Last name without Function and in non-standard PAX columns without false-matching BTM', () => {
+  context.XLSX = {
+    read: () => ({ SheetNames: ['Flights'], Sheets: { Flights: {} } }),
+    utils: {
+      sheet_to_json: () => [
+        [
+          '#', 'Registration', 'Model', 'Base', 'Departure', 'Arrival', 'Date',
+          'Start (LT)', 'Taxi (LT)', 'End (LT)', 'Flight type', 'Callsign',
+          'Code name', 'First name', 'Last name', 'Function',
+          'First name', 'Last name', 'Passenger 1', 'On board'
+        ],
+        [
+          '4403002', 'EC-NNX', '172F', 'TFS', 'GCTS', 'GCFV', new Date('2026-12-02T09:40:00Z'),
+          new Date('2026-12-02T09:40:00Z'), new Date('2026-12-02T09:45:00Z'), new Date('2026-12-02T12:05:00Z'), 'Rental', 'BTM12A',
+          'MDASI', 'Marco Antonio', 'Da Silva', 'PIC',
+          'Eduardo', 'Mascarell', '', ''
+        ],
+        [
+          '4403881', 'EC-NNX', '172F', 'TFS', 'GCGM', 'GCTS', new Date('2026-12-02T15:45:00Z'),
+          new Date('2026-12-02T15:45:00Z'), new Date('2026-12-02T15:45:00Z'), new Date('2026-12-02T17:10:00Z'), 'Rental', 'BTM',
+          'MDASI', 'Marco Antonio', 'Da Silva', 'PIC',
+          '', '', '', 'Safety con GMART'
+        ]
+      ]
+    }
+  };
+
+  const [leg1, leg2] = context.parseVoladoExcel(new ArrayBuffer(0));
+  assert.equal(leg1.studentCode, 'MDASI');
+  assert.equal(leg1.instructorCode, 'EMASC');
+  assert.equal(context.formatInstructorCell(leg1), 'EMASC');
+
+  assert.equal(leg2.studentCode, 'MDASI');
+  assert.equal(leg2.instructorCode, 'GMART');
+  assert.equal(context.formatInstructorCell(leg2), 'GMART');
+});
+
+test('confirmLinkFlights propagates instructor across linked sibling legs', () => {
+  const fnStart = source.indexOf('function confirmLinkFlights');
+  const fnEnd = source.indexOf('\nfunction unlinkFlights', fnStart);
+  const code = source.slice(fnStart, fnEnd);
+
+  const flights = [
+    { bookingId: '5022901', flightNumber: '4403002', flownMinutes: 140, scheduledMinutes: 360, instructorCode: '', instructorName: '' },
+    { bookingId: 'manual-1', flightNumber: '4403430', flownMinutes: 140, scheduledMinutes: 0, instructorCode: 'EMASC', instructorName: 'Mascarell Cardelle, Eduardo' },
+    { bookingId: '5022928', flightNumber: '4403881', flownMinutes: 85, scheduledMinutes: 0, instructorCode: '', instructorName: '' }
+  ];
+
+  const linkCtx = vm.createContext({
+    selectedFlightIndices: new Set([0, 1, 2]),
+    vuelosState: { matchedFlights: flights },
+    document: { getElementById: () => ({ value: '06:00' }) },
+    parseHhMmToMinutes: context.parseHhMmToMinutes,
+    formatMinutesToHhMm: context.formatMinutesToHhMm,
+    minutesToDecimalHours: context.minutesToDecimalHours,
+    closeLinkFlightsModal: () => {},
+    clearFlightSelections: () => {},
+    recalculateAndPersistVuelos: () => {},
+    Date
+  });
+  vm.runInContext(code, linkCtx);
+  linkCtx.confirmLinkFlights();
+
+  assert.equal(flights[0].instructorCode, 'EMASC');
+  assert.equal(flights[1].instructorCode, 'EMASC');
+  assert.equal(flights[2].instructorCode, 'EMASC');
+  assert.equal(flights[0].linkedGroupTotalScheduledMinutes, 360);
+  assert.equal(flights[0].linkedGroupTotalFlownMinutes, 365);
+  assert.equal(flights[0].linkedGroupDeviationMinutes, 5);
+});
+
 
 
 

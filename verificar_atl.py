@@ -179,6 +179,49 @@ def _coincide_sn(encontrado, esperado):
     return clean_prefix_enc == clean_prefix_esp
 
 
+FSTD_ID_RE = re.compile(r'\b(ES-\d[A-Z]-\d{2,4})\b', re.IGNORECASE)
+
+
+def _detectar_simulador(docx_path, root=None):
+    """
+    Detecta si el documento corresponde a un simulador FSTD (ej. ES-3A-099, ES-1A-099).
+    Devuelve (sim_id, modelo) si es simulador, o (None, None) si es aeronave.
+    """
+    fname = os.path.basename(docx_path).upper()
+    sim_id = None
+    modelo = None
+    es_fstd = False
+
+    m_file = FSTD_ID_RE.search(fname)
+    if m_file:
+        sim_id = m_file.group(1).upper()
+        es_fstd = True
+
+    if root is not None:
+        head_texts = []
+        for idx, t in enumerate(root.iter(f'{W_NS}t')):
+            if t.text:
+                head_texts.append(t.text)
+            if idx >= 400:
+                break
+        joined = ' '.join(head_texts).upper()
+        if 'FSTD TECHNICAL LOG' in joined:
+            es_fstd = True
+        if not sim_id:
+            m_xml = FSTD_ID_RE.search(joined)
+            if m_xml:
+                sim_id = m_xml.group(1).upper()
+                es_fstd = True
+        if 'ENTROL' in joined:
+            m_mod = re.search(r'(ENTROL\s+[A-Z0-9-]+)', joined)
+            if m_mod:
+                modelo = m_mod.group(1).strip()
+
+    if es_fstd:
+        return sim_id or os.path.splitext(os.path.basename(docx_path))[0], modelo
+    return None, None
+
+
 def _identificar_aeronave(docx_path, root=None):
     """
     Identifica la matrícula de la aeronave a partir del nombre del archivo
@@ -260,6 +303,31 @@ def verificar_atl_documento(docx_path):
             "es_valido": False,
             "archivo": fname,
             "errores": ["No se encontraron tablas de talonario ATL en el documento."]
+        }
+
+    # Detectar si es simulador FSTD (no aplica verificación de motores/hélices/célula)
+    sim_id, modelo_sim = _detectar_simulador(docx_path, root)
+    if sim_id:
+        aviso_modelo = f" — {modelo_sim}" if modelo_sim else ""
+        return {
+            "status": "simulador",
+            "es_valido": True,
+            "es_simulador": True,
+            "no_aplica_pnsn": True,
+            "archivo": fname,
+            "ruta_completa": os.path.abspath(docx_path),
+            "aeronave": sim_id,
+            "modelo_simulador": modelo_sim or "FSTD",
+            "total_paginas": total_paginas,
+            "paginas_consistentes": True,
+            "total_paginas_discrepantes": 0,
+            "detalles_componentes": {},
+            "discrepancias": [],
+            "avisos": [
+                f"Simulador FSTD ({sim_id}{aviso_modelo}): "
+                "No aplica verificación de P/N ni S/N de motores, hélices ni célula."
+            ],
+            "errores": []
         }
 
     # Detectar aeronave
@@ -521,11 +589,15 @@ def verificar_todos_los_atl(directorio="Sequencia ATL"):
     resultados = []
     con_discrepancias = 0
     correctos = 0
+    simuladores = 0
 
     for a in archivos:
         res = verificar_atl_documento(a)
         resultados.append(res)
-        if res.get("es_valido"):
+        if res.get("es_simulador"):
+            simuladores += 1
+            correctos += 1
+        elif res.get("es_valido"):
             correctos += 1
         else:
             con_discrepancias += 1
@@ -535,6 +607,7 @@ def verificar_todos_los_atl(directorio="Sequencia ATL"):
         "directorio": os.path.abspath(directorio),
         "total_talonarios": len(archivos),
         "correctos": correctos,
+        "simuladores": simuladores,
         "con_discrepancias": con_discrepancias,
         "documentos": resultados
     }
@@ -600,7 +673,10 @@ if __name__ == "__main__":
         print("-" * 75)
 
         for d in res_global.get('documentos', []):
-            icon = "✅" if d.get("es_valido") else "❌"
+            if d.get("es_simulador"):
+                icon = "🕹️"
+            else:
+                icon = "✅" if d.get("es_valido") else "❌"
             mat_ant = d.get('matricula_anterior') or d.get('matricula_historica')
             ant_str = f" [Ant: {mat_ant}]" if mat_ant else ""
             print(f" {icon} {d.get('aeronave', 'N/A')}{ant_str:<18} | {d['archivo']:<42} | {d.get('total_paginas', 0)} págs")

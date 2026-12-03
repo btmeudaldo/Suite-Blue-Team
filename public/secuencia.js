@@ -55,8 +55,9 @@ function updateSecuenciaSelect() {
   secuenciaDocs.forEach(doc => {
     const opt = document.createElement('option');
     opt.value = doc.archivo;
+    const icon = doc.es_simulador ? '🕹️' : '✈️';
     const sigTxt = doc.siguiente_sugerido ? ` | Siguiente: ${doc.siguiente_sugerido}` : '';
-    opt.textContent = `✈️ ${doc.aeronave} — ${doc.archivo} (${doc.total_paginas} págs${sigTxt})`;
+    opt.textContent = `${icon} ${doc.aeronave} — ${doc.archivo} (${doc.total_paginas} págs${sigTxt})`;
     selectFile.appendChild(opt);
   });
 
@@ -91,8 +92,9 @@ function renderSecuenciaDocs() {
     html += `
       <div class="sec-card ${isSelected ? 'selected' : ''}" onclick="selectSecuenciaCard('${doc.archivo}')">
         <div class="sec-card-header">
-          <div class="sec-card-plane">
-            <span class="sec-plane-badge">${doc.aeronave}</span>
+          <div class="sec-card-plane" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span class="sec-plane-badge">${doc.es_simulador ? '🕹️ ' : ''}${doc.aeronave}</span>
+            ${doc.es_simulador ? '<span style="font-size:0.7rem; padding:2px 6px; border-radius:4px; background:rgba(56,189,248,0.16); color:#38bdf8; font-weight:700;">SIMULADOR FSTD</span>' : ''}
           </div>
           <span class="sec-pages-tag">${doc.total_paginas} Páginas</span>
         </div>
@@ -101,7 +103,7 @@ function renderSecuenciaDocs() {
           <h4 class="sec-filename" title="${doc.archivo}">${doc.archivo}</h4>
           <div class="sec-meta-row">
             <span class="sec-meta-label">Prefijo:</span>
-            <span class="sec-pref-val">${doc.prefijo_detectado}</span>
+            <span class="sec-pref-val" style="white-space:pre;">${doc.prefijo_detectado}</span>
           </div>
           <div class="sec-meta-row">
             <span class="sec-meta-label">Último emitido:</span>
@@ -252,7 +254,8 @@ async function ejecutarRenumeracion() {
     return;
   }
 
-  const prefixVal = prefixInput ? prefixInput.value.trim() : '';
+  const rawPrefix = prefixInput ? prefixInput.value : '';
+  const prefixVal = rawPrefix.trim() === '' ? '' : rawPrefix;
   const digitsVal = parseInt(digitsInput ? digitsInput.value : 4, 10) || 4;
 
   const confirmMsg = `¿Confirmas renumerar ${filename}?\n` +
@@ -666,6 +669,32 @@ async function verificarPNSNTodos() {
 }
 
 function renderModalVerificacionIndividual(data) {
+  if (data.es_simulador || data.no_aplica_pnsn) {
+    const tituloSim = `🕹️ Simulador FSTD: ${data.aeronave}`;
+    const extraSim = `
+      <div style="font-size: 0.92rem; line-height: 1.6;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding:10px 12px; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.28); border-radius:6px;">
+          <span><strong>Simulador:</strong> <span class="sec-plane-badge">🕹️ ${data.aeronave}</span>${data.modelo_simulador ? ` <small style="color:var(--text-secondary); margin-left:6px;">(${data.modelo_simulador})</small>` : ''}</span>
+          <span style="color:#38bdf8; font-weight:bold;">N/A (Simulador)</span>
+        </div>
+        <p style="margin:0 0 8px 0;">📄 <strong>${data.total_paginas} páginas</strong> detectadas en el talonario FSTD.</p>
+        <p style="margin:0; color:var(--text-secondary); font-size:0.86rem;">
+          Los talonarios de simulador no disponen de motores, hélices ni célula de aeronave, por lo que no aplica la comprobación de P/N y S/N.
+        </p>
+      </div>
+    `;
+    mostrarResultadoModal({
+      titulo: tituloSim,
+      archivo: null,
+      secuencia: null,
+      paginas: null,
+      descargaUrl: null,
+      contenidoExtra: extraSim,
+      aviso: null
+    });
+    return;
+  }
+
   const comps = data.detalles_componentes || {};
   const esValido = data.es_valido;
   const iconoEstado = esValido ? '✅' : '⚠️';
@@ -799,25 +828,29 @@ function renderModalVerificacionFlota(data) {
 
   docs.forEach(d => {
     const ok = d.es_valido;
+    const isSim = Boolean(d.es_simulador);
     const cel = (d.detalles_componentes && d.detalles_componentes.celula) || {};
     extraHtml += `
       <tr style="border-bottom:1px solid rgba(255,255,255,0.05);">
         <td style="padding:6px 8px; font-weight:600;">
-          <span class="sec-plane-badge">${d.aeronave}</span>
+          <span class="sec-plane-badge">${isSim ? '🕹️ ' : ''}${d.aeronave}</span>
           ${(d.matricula_anterior || d.matricula_historica) ? `<br><small style="color:var(--text-secondary);">Ant: <strong>${d.matricula_anterior || d.matricula_historica}</strong></small>` : ''}
         </td>
         <td style="padding:6px 8px;">
-          <div style="display:flex; align-items:center; gap:6px; font-size:0.82rem;">
-            <code>${cel.sn_encontrado || 'N/A'}</code>
-            <span style="color:var(--text-secondary);">vs</span>
-            <code style="color:#38bdf8; font-weight:600;">${cel.sn_esperado || 'N/A'}</code>
-            <span>${cel.sn_ok ? '✅' : '❌'}</span>
-          </div>
+          ${isSim
+            ? `<span style="color:#38bdf8; font-size:0.82rem;">Simulador FSTD (N/A)</span>`
+            : `<div style="display:flex; align-items:center; gap:6px; font-size:0.82rem;">
+                <code>${cel.sn_encontrado || 'N/A'}</code>
+                <span style="color:var(--text-secondary);">vs</span>
+                <code style="color:#38bdf8; font-weight:600;">${cel.sn_esperado || 'N/A'}</code>
+                <span>${cel.sn_ok ? '✅' : '❌'}</span>
+              </div>`
+          }
         </td>
         <td style="padding:6px 8px;"><small>${d.archivo}</small></td>
         <td style="padding:6px 8px; text-align:center;">${d.total_paginas}</td>
-        <td style="padding:6px 8px; text-align:center; font-weight:bold; color:${ok ? '#22c55e' : '#ef4444'};">
-          ${ok ? '✅ Conforme' : '❌ Discrepancia'}
+        <td style="padding:6px 8px; text-align:center; font-weight:bold; color:${isSim ? '#38bdf8' : (ok ? '#22c55e' : '#ef4444')};">
+          ${isSim ? '🕹️ N/A (Simulador)' : (ok ? '✅ Conforme' : '❌ Discrepancia')}
         </td>
       </tr>
     `;

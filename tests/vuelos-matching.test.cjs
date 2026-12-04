@@ -1117,6 +1117,132 @@ test('confirmLinkFlights propagates instructor across linked sibling legs', () =
   assert.equal(flights[0].linkedGroupDeviationMinutes, 5);
 });
 
+test('findInstructorByName rejects short flags and single first names while keeping multi-word matching', () => {
+  const fullCtx = vm.createContext({ Date, Math, String, Number, Array, Object, Set, Map, RegExp });
+  vm.runInContext(source.slice(start, end), fullCtx);
+
+  // Flags and single first names must NEVER match any instructor
+  assert.equal(fullCtx.findInstructorByName('N'), null);
+  assert.equal(fullCtx.findInstructorByName('Y'), null);
+  assert.equal(fullCtx.findInstructorByName('XC'), null);
+  assert.equal(fullCtx.findInstructorByName('VFR'), null);
+  assert.equal(fullCtx.findInstructorByName('Tania'), null);
+
+  // Real multi-word names still resolve regardless of word order
+  assert.equal(fullCtx.findInstructorByName('Eduardo Dominguez')?.code, 'EDOMI');
+  assert.equal(fullCtx.findInstructorByName('Eduardo José Domínguez González')?.code, 'EDOMI');
+  assert.equal(fullCtx.findInstructorByName('Manuel Peña Moreno')?.code, 'MMORE');
+  assert.equal(fullCtx.findInstructorByName('Joseba Hernández Hernández')?.code, 'JHERN');
+  assert.equal(fullCtx.findInstructorByName('Eduardo Mascarell')?.code, 'EMASC');
+});
+
+test('Rental, Time Building, Solo and Ferry flights never invent instructors from N/Y flags or first names and match cleanly', () => {
+  const fullCtx = vm.createContext({
+    Date, Math, String, Number, Array, Object, Set, Map, RegExp,
+    XLSX: {
+      read: () => ({ SheetNames: ['Flights'], Sheets: { Flights: {} } }),
+      utils: {
+        sheet_to_json: (sheet) => sheet.__rows
+      }
+    }
+  });
+  vm.runInContext(source.slice(start, end), fullCtx);
+
+  const reportRows = [
+    ['#', 'Registration', 'Date begin (UTC)', 'Date end (UTC)', 'Type', 'Pilot', 'Student', 'Instructor', 'Examiner', 'Supervisor', 'Safety Pilot', 'Flight #', 'Standby'],
+    // LGARC Rental with Standby='N'
+    ['5019926', 'EC-NNA', new Date('2026-12-03T09:30:00Z'), new Date('2026-12-03T12:30:00Z'), 'Rental', 'Luis Garcia Martinez', '', '', '', '', '', '4404686', 'N'],
+    // TSIVE Rental ("Tania Siverio Siverio" must NEVER match TANIA)
+    ['5019999', 'EC-OKC', new Date('2026-12-03T10:00:00Z'), new Date('2026-12-03T12:00:00Z'), 'Rental', 'Tania Siverio Siverio', '', '', '', '', '', '4404999', 'N'],
+    // JHERN Ferry with Flight #
+    ['5030801', 'EC-OMS', new Date('2026-12-03T08:30:00Z'), new Date('2026-12-03T09:00:00Z'), 'Ferry', 'Joseba Hernández Hernández', '', '', '', '', '', '4404538', 'N'],
+    // JHERN Ferry without Flight # matched against Solo in Hours
+    ['5030803', 'EC-OKM', new Date('2026-12-03T10:00:00Z'), new Date('2026-12-03T10:30:00Z'), 'Ferry', 'Joseba Hernández Hernández', '', '', '', '', '', '', 'N'],
+    // EDOMI Ferry (must pick EDOMI, not student ADOMI)
+    ['4971860', 'EC-OKM', new Date('2026-12-03T11:00:00Z'), new Date('2026-12-03T11:30:00Z'), 'Ferry', 'Eduardo José Domínguez González', '', '', '', '', '', '', 'N']
+  ];
+
+  const hoursRows = [
+    ['#', 'Registration', 'Model', 'Base', 'Departure', 'Arrival', 'Date', 'Start (LT)', 'Taxi (LT)', 'End (LT)', 'Flight Type', 'XC', 'IFR', 'NIGHT', 'Code name', 'First name', 'Last name', 'Function', 'Code name', 'First name', 'Last name', 'Function'],
+    ['4404686', 'EC-NNA', '172N', 'TFS', 'GCTS', 'GCXO', new Date('2026-12-03T09:35:00Z'), new Date('2026-12-03T09:35:00Z'), new Date('2026-12-03T09:40:00Z'), new Date('2026-12-03T12:35:00Z'), 'Rental', 'Y', 'N', 'N', 'LGARC', 'Luis ', 'Garcia Martinez', 'PIC', '', '', '', ''],
+    ['4404999', 'EC-OKC', '172S', 'TFS', 'GCTS', 'GCTS', new Date('2026-12-03T10:00:00Z'), new Date('2026-12-03T10:00:00Z'), new Date('2026-12-03T10:00:00Z'), new Date('2026-12-03T12:00:00Z'), 'Rental', 'N', 'N', 'N', 'TSIVE', 'Tania', 'Siverio Siverio', 'PIC', '', '', '', ''],
+    ['4404538', 'EC-OMS', 'DA 42', 'TFS', 'GCXO', 'GCTS', new Date('2026-12-03T08:25:00Z'), new Date('2026-12-03T08:25:00Z'), new Date('2026-12-03T08:45:00Z'), new Date('2026-12-03T09:15:00Z'), 'Ferry', 'N', 'N', 'N', 'JHERN', 'Joseba', 'Hernández Hernández', 'PIC', '', '', '', ''],
+    ['4404702', 'EC-OKM', 'DA 42', 'TFN', 'GCTS', 'GCXO', new Date('2026-12-03T09:45:00Z'), new Date('2026-12-03T09:45:00Z'), new Date('2026-12-03T09:50:00Z'), new Date('2026-12-03T10:20:00Z'), 'Solo', 'N', 'N', 'N', 'JHERN', 'Joseba', 'Hernández Hernández', 'PIC', '', '', '', '']
+  ];
+
+  fullCtx.XLSX.read = (tag) => ({ SheetNames: ['Flights'], Sheets: { Flights: { __rows: tag } } });
+  const bookings = fullCtx.parseProgramadoExcel(reportRows);
+  const flights = fullCtx.parseVoladoExcel(hoursRows);
+  const matched = fullCtx.matchFlightsAndCalculateDeviations(bookings, flights);
+
+  // Must match cleanly into 5 rows (zero split/duplicate flights!)
+  assert.equal(matched.length, 5);
+
+  const lgarc = matched.find(m => m.flightNumber === '4404686');
+  assert.equal(lgarc.isCancelled, false);
+  assert.equal(lgarc.deviationMinutes, -5);
+  assert.equal(fullCtx.formatInstructorCell(lgarc), '');
+  assert.equal(fullCtx.formatAlumnoCell(lgarc), 'LGARC');
+
+  const tsive = matched.find(m => m.flightNumber === '4404999');
+  assert.equal(tsive.isCancelled, false);
+  assert.equal(fullCtx.formatInstructorCell(tsive), '');
+  assert.equal(fullCtx.formatAlumnoCell(tsive), 'TSIVE');
+
+  const jhernOms = matched.find(m => m.flightNumber === '4404538');
+  assert.equal(jhernOms.isCancelled, false);
+  assert.equal(jhernOms.flownMinutes, 30);
+  assert.equal(fullCtx.formatInstructorCell(jhernOms), '');
+  assert.equal(fullCtx.formatAlumnoCell(jhernOms), 'JHERN');
+
+  const jhernOkm = matched.find(m => m.flightNumber === '4404702');
+  assert.equal(jhernOkm.isCancelled, false);
+  assert.equal(jhernOkm.flownMinutes, 30);
+  assert.equal(fullCtx.formatInstructorCell(jhernOkm), '');
+  assert.equal(fullCtx.formatAlumnoCell(jhernOkm), 'JHERN');
+
+  const edomiFerry = matched.find(m => m.bookingId === '4971860');
+  assert.equal(edomiFerry.isCancelled, true);
+  assert.equal(fullCtx.formatInstructorCell(edomiFerry), '');
+  assert.equal(fullCtx.formatAlumnoCell(edomiFerry), 'EDOMI');
+});
+
+test('Supervised Solo and Exam flights preserve Supervisor, Examiner, PICUS and SPIC accurately', () => {
+  const fullCtx = vm.createContext({
+    Date, Math, String, Number, Array, Object, Set, Map, RegExp,
+    XLSX: {
+      read: (tag) => ({ SheetNames: ['Flights'], Sheets: { Flights: { __rows: tag } } }),
+      utils: { sheet_to_json: (sheet) => sheet.__rows }
+    }
+  });
+  vm.runInContext(source.slice(start, end), fullCtx);
+
+  const reportRows = [
+    ['#', 'Registration', 'Date begin (UTC)', 'Date end (UTC)', 'Type', 'Pilot', 'Student', 'Instructor', 'Examiner', 'Supervisor', 'Flight #', 'Standby'],
+    ['4958019', 'EC-NNX', new Date('2026-11-04T14:00:00Z'), new Date('2026-11-04T16:00:00Z'), 'Solo', 'Damaso Leon Rosario', '', '', '', 'Alejandro Javier Peña Monzón', '4347379', 'N'],
+    ['4990755', 'EC-OMS', new Date('2026-11-28T10:00:00Z'), new Date('2026-11-28T12:00:00Z'), 'Exam', '', 'Natalia Martin Cordoba', '', 'Eduardo Suria Martin', '', '4402261', 'N']
+  ];
+  const hoursRows = [
+    ['#', 'Registration', 'Date', 'Start (LT)', 'Taxi (LT)', 'End (LT)', 'Flight Type', 'Code name', 'First name', 'Last name', 'Function', 'Code name', 'First name', 'Last name', 'Function'],
+    ['4347379', 'EC-NNX', new Date('2026-11-04T14:00:00Z'), new Date('2026-11-04T14:00:00Z'), new Date('2026-11-04T14:00:00Z'), new Date('2026-11-04T16:00:00Z'), 'Supervised Solo', 'DLEON', 'Damaso', 'Leon Rosario', 'PIC', 'APEMO', 'ALEJANDRO JAVIER', 'PEÑA MONZÓN', 'SUPER'],
+    ['4402261', 'EC-OMS', new Date('2026-11-28T10:00:00Z'), new Date('2026-11-28T10:00:00Z'), new Date('2026-11-28T10:00:00Z'), new Date('2026-11-28T12:00:00Z'), 'Exam', 'NCORD', 'Natalia', 'Martin Cordoba', 'SPIC', 'ESURI', 'Eduardo', 'Suria Martin', 'PIC']
+  ];
+
+  const bookings = fullCtx.parseProgramadoExcel(reportRows);
+  const flights = fullCtx.parseVoladoExcel(hoursRows);
+  const matched = fullCtx.matchFlightsAndCalculateDeviations(bookings, flights);
+
+  assert.equal(matched.length, 2);
+  const solo = matched.find(m => m.flightNumber === '4347379');
+  assert.equal(fullCtx.formatAlumnoCell(solo), 'DLEON');
+  assert.equal(fullCtx.formatInstructorCell(solo), 'APEMO');
+
+  const exam = matched.find(m => m.flightNumber === '4402261');
+  assert.equal(fullCtx.formatAlumnoCell(exam), 'NCORD');
+  assert.equal(fullCtx.formatInstructorCell(exam), 'ESURI');
+});
+
+
 
 
 

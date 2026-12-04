@@ -331,27 +331,29 @@ function findInstructorByCode(code) {
 function findInstructorByName(name) {
   if (!name) return null;
   const clean = String(name).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  if (!clean) return null;
+  if (!clean || clean.length < 3) return null;
 
   const catalog = getAllInstructors();
-  // Coincidencia directa o inclusión
+  // Coincidencia directa o nombre completo contenido (nunca subcadenas cortas dentro del nombre del catálogo)
   const exact = catalog.find(i => {
     const iName = i.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    return iName === clean || clean.includes(iName) || iName.includes(clean);
+    return iName === clean || (iName.length >= 6 && clean.includes(iName));
   });
   if (exact) return exact;
 
-  // Coincidencia por palabras (ej. "Eduardo Domínguez" o "Eduardo José Domínguez González" vs "Domínguez González, Eduardo José")
-  const tokens = clean.split(/[\s,]+/).filter(t => t.length > 2);
-  if (tokens.length === 0) return null;
+  // Coincidencia por palabras completas (ej. "Eduardo Domínguez" o "Eduardo José Domínguez González" vs "Domínguez González, Eduardo José")
+  // Nunca permitir que un único nombre suelto (ej. "Tania" o una letra "N"/"Y") coincida con un instructor.
+  const tokens = clean.split(/[\s,;/()\-]+/).filter(t => t.length > 2);
+  if (tokens.length < 2) return null;
 
   let bestMatch = null;
   let maxScore = 0;
   for (const item of catalog) {
     const itemNorm = item.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const itemTokens = itemNorm.split(/[\s,;/()\-]+/).filter(t => t.length > 2);
     let score = 0;
     for (const t of tokens) {
-      if (itemNorm.includes(t)) score++;
+      if (itemTokens.includes(t)) score++;
     }
     if (score >= 2 && score > maxScore) {
       maxScore = score;
@@ -2663,29 +2665,30 @@ function findStudentByCode(code) {
 function findStudentByName(name) {
   if (!name) return null;
   const clean = String(name).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  if (!clean) return null;
+  if (!clean || clean.length < 3) return null;
 
   const exact = STUDENTS_CATALOG.find(s => {
     const sName = s.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    return sName === clean || clean.includes(sName) || sName.includes(clean);
+    return sName === clean || (sName.length >= 6 && clean.includes(sName));
   });
   if (exact) return exact;
 
-  const tokens = clean.split(/[\s,]+/).filter(t => t.length > 2);
+  const tokens = clean.split(/[\s,;/()\-]+/).filter(t => t.length > 2);
   if (tokens.length === 0) return null;
+  if (tokens.length === 1 && tokens[0].length < 4) return null;
 
   let bestMatch = null;
   let maxScore = 0;
   for (const item of STUDENTS_CATALOG) {
     const itemNorm = item.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const itemTokens = itemNorm.split(/[\s,]+/).filter(t => t.length > 2);
+    const itemTokens = itemNorm.split(/[\s,;/()\-]+/).filter(t => t.length > 2);
     let matchedTokensCount = 0;
     let score = 0;
     for (const t of tokens) {
       if (itemTokens.includes(t)) {
         matchedTokensCount++;
         score += 2;
-      } else if (itemNorm.includes(t)) {
+      } else if (tokens.length >= 2 && itemNorm.includes(t)) {
         score += 1;
       }
     }
@@ -2887,21 +2890,45 @@ function formatMinutesToH_Mm(minutes) {
   return `${h}:${String(m).padStart(2, '0')}`;
 }
 
+function findSinglePilotCrewByName(name, flightType) {
+  if (!name) return null;
+  if (/ferry/i.test(String(flightType || ''))) {
+    return findInstructorByName(name) || findStudentByName(name);
+  }
+  const stu = findStudentByName(name);
+  const inst = findInstructorByName(name);
+  if (inst && stu) {
+    const tokenize = (v) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[\s,;/()\-]+/).filter(t => t.length > 2);
+    const nameToks = tokenize(name);
+    const instToks = new Set(tokenize(inst.name));
+    const stuToks = new Set(tokenize(stu.name));
+    const instHits = nameToks.filter(t => instToks.has(t)).length;
+    const stuHits = nameToks.filter(t => stuToks.has(t)).length;
+    if (instHits > stuHits) return inst;
+  }
+  return stu || inst;
+}
+
+function isSinglePilotFlightType(flightType) {
+  return /rental|alquiler|time\s*build|solo|ferry/i.test(String(flightType || ''));
+}
+
 function formatInstructorCell(f) {
   if (!f) return '';
-  const isRentalOrSolo = /rental|alquiler|time\s*build|solo/i.test(f.flightType || '');
+  const isSinglePilot = isSinglePilotFlightType(f.flightType);
 
-  if (isRentalOrSolo) {
-    // En vuelos de time building / alquiler:
-    // El instructor debe salir de la lista de instructores o como pasajero, pero NUNCA poner el mismo alumno.
+  if (isSinglePilot) {
+    // En vuelos de time building / alquiler / solo / ferry:
+    // El instructor/supervisor/acompañante solo se muestra si consta explícitamente en el vuelo (y nunca como el mismo alumno).
     const studentCode = (f.studentCode || '').toUpperCase();
     const studentNameNorm = normalizeCrewIdentity(f.studentName || '');
 
-    // 1. Si hay un instructor explícito en el vuelo:
+    // 1. Si hay un instructor/supervisor/examinador explícito en el vuelo:
     if (f.instructorCode || f.instructorName) {
       const instCode = (f.instructorCode || '').toUpperCase();
       const instNameNorm = normalizeCrewIdentity(f.instructorName || '');
       const isSameAsStudent = (instCode && studentCode && instCode === studentCode) ||
+        crewTokensMatch(f.instructorName, f.studentName) ||
         (instNameNorm && studentNameNorm && (instNameNorm === studentNameNorm || instNameNorm.includes(studentNameNorm) || studentNameNorm.includes(instNameNorm)));
 
       if (!isSameAsStudent) {
@@ -2911,18 +2938,19 @@ function formatInstructorCell(f) {
           return matchInst.code || matchInst.name;
         }
         const isPax = (f.passengerCode && instCode === f.passengerCode.toUpperCase()) ||
-          (f.passengerName && normalizeCrewIdentity(f.passengerName) === instNameNorm);
+          (f.passengerName && (crewTokensMatch(f.passengerName, f.instructorName) || normalizeCrewIdentity(f.passengerName) === instNameNorm));
         if (isPax) {
           return f.instructorCode || f.instructorName;
         }
       }
     }
 
-    // 2. Si no hay instructor válido, comprobar si el pasajero es instructor o pasajero acompañante
+    // 2. Si no hay instructor válido, comprobar si el pasajero es instructor o acompañante explícito
     if (f.passengerCode || f.passengerName) {
       const paxCode = (f.passengerCode || '').toUpperCase();
       const paxNameNorm = normalizeCrewIdentity(f.passengerName || '');
       const isPaxSameAsStudent = (paxCode && studentCode && paxCode === studentCode) ||
+        crewTokensMatch(f.passengerName, f.studentName) ||
         (paxNameNorm && studentNameNorm && (paxNameNorm === studentNameNorm || paxNameNorm.includes(studentNameNorm) || studentNameNorm.includes(paxNameNorm)));
 
       if (!isPaxSameAsStudent) {
@@ -2933,11 +2961,11 @@ function formatInstructorCell(f) {
       }
     }
 
-    // En time building/alquiler sin instructor de catálogo ni pasajero, el alumno NUNCA es instructor
+    // Sin instructor/supervisor ni pasajero explícito: estrictamente vacío
     return '';
   }
 
-  // Vuelos de instrucción regular:
+  // Vuelos de instrucción / examen regular:
   if (f.instructorCode) return f.instructorCode;
   if (f.instructorName) {
     const found = findInstructorByName(f.instructorName);
@@ -2966,28 +2994,28 @@ function formatInstructorCell(f) {
 
 function formatAlumnoCell(f) {
   if (!f) return '';
+  const isSinglePilot = isSinglePilotFlightType(f.flightType);
   // 1. Siempre preferir el indicativo/código oficial del alumno si existe
   if (f.studentCode) return f.studentCode;
   if (f.studentName) {
-    const found = findStudentByName(f.studentName);
+    const found = isSinglePilot ? findSinglePilotCrewByName(f.studentName, f.flightType) : findStudentByName(f.studentName);
     if (found && found.code) return found.code;
     // Si no tiene código en el catálogo oficial de Private Radar, mostrar el nombre (se ajusta al espacio en PDF/tabla)
     return f.studentName;
   }
-  const isRentalOrSolo = /rental|alquiler|time\s*build|solo/i.test(f.flightType || '');
-  if (isRentalOrSolo || (!f.studentCode && !f.studentName)) {
+  if (isSinglePilot || (!f.studentCode && !f.studentName)) {
     if (f.pilotCode) {
-      const isInst = findInstructorByCode(f.pilotCode);
+      const isInst = !isSinglePilot && findInstructorByCode(f.pilotCode);
       if (!isInst) {
-        const found = findStudentByCode(f.pilotCode);
+        const found = findStudentByCode(f.pilotCode) || (isSinglePilot ? findInstructorByCode(f.pilotCode) : null);
         if (found && found.code) return found.code;
         return f.pilotCode;
       }
     }
     if (f.pilotName) {
-      const isInst = findInstructorByName(f.pilotName);
+      const isInst = !isSinglePilot && findInstructorByName(f.pilotName);
       if (!isInst) {
-        const found = findStudentByName(f.pilotName);
+        const found = isSinglePilot ? findSinglePilotCrewByName(f.pilotName, f.flightType) : findStudentByName(f.pilotName);
         if (found && found.code) return found.code;
         return f.pilotName;
       }
@@ -3648,20 +3676,41 @@ function normalizeCrewIdentity(value) {
     .replace(/[^a-z0-9]/g, '');
 }
 
-function crewIdentityMatches(scheduledValue, flownName, flownCode) {
-  if (!scheduledValue || (!flownName && !flownCode)) return true;
-  const scheduledIdentity = normalizeCrewIdentity(scheduledValue);
+function crewTokensMatch(nameA, nameB) {
+  const tokenize = (val) =>
+    String(val || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2);
+  const tokA = tokenize(nameA);
+  const tokB = tokenize(nameB);
+  if (tokA.length < 2 || tokB.length < 2) return false;
+  const setB = new Set(tokB);
+  const common = tokA.filter((t) => setB.has(t)).length;
+  return common >= Math.min(2, tokA.length, tokB.length);
+}
+
+function crewIdentityMatches(scheduledValue, flownName, flownCode, scheduledCode = '') {
+  const sCode = cleanStr(scheduledCode).toUpperCase();
+  const fCode = cleanStr(flownCode).toUpperCase();
+  if ((!scheduledValue && !sCode) || (!flownName && !fCode)) return true;
+  if (sCode && fCode) return sCode === fCode;
+  if (scheduledValue && flownName && crewTokensMatch(scheduledValue, flownName)) return true;
+  const scheduledIdentity = normalizeCrewIdentity(scheduledValue || sCode);
   return [flownName, flownCode].some(value => {
     const flownIdentity = normalizeCrewIdentity(value);
     return flownIdentity && (scheduledIdentity === flownIdentity ||
-      scheduledIdentity.includes(flownIdentity) || flownIdentity.includes(scheduledIdentity));
+      (flownIdentity.length >= 4 && scheduledIdentity.includes(flownIdentity)) ||
+      (scheduledIdentity.length >= 4 && flownIdentity.includes(scheduledIdentity)));
   });
 }
 
 function bookingCrewMatchesLeg(booking, flight) {
-  return crewIdentityMatches(booking.studentName, flight.studentName, flight.studentCode) &&
-    crewIdentityMatches(booking.instructorName, flight.instructorName, flight.instructorCode) &&
-    crewIdentityMatches(booking.pilotName, flight.pilotName, flight.pilotCode);
+  return crewIdentityMatches(booking.studentName, flight.studentName, flight.studentCode, booking.studentCode) &&
+    crewIdentityMatches(booking.instructorName, flight.instructorName, flight.instructorCode, booking.instructorCode) &&
+    crewIdentityMatches(booking.pilotName, flight.pilotName, flight.pilotCode, booking.pilotCode);
 }
 
 function crewMatchScore(booking, flight) {
@@ -3671,7 +3720,7 @@ function crewMatchScore(booking, flight) {
     [booking.pilotName, booking.pilotCode, flight.pilotName, flight.pilotCode]
   ].filter(([scheduledName, scheduledCode, flownName, flownCode]) =>
     (scheduledName || scheduledCode) && (flownName || flownCode) &&
-    crewIdentityMatches(scheduledName || scheduledCode, flownName, flownCode)
+    crewIdentityMatches(scheduledName || scheduledCode, flownName, flownCode, scheduledCode)
   ).length;
 }
 
@@ -3729,46 +3778,11 @@ function isSameCrewPerson(codeA, nameA, codeB, nameB) {
   const cA = cleanStr(codeA).toUpperCase();
   const cB = cleanStr(codeB).toUpperCase();
   if (cA && cB && cA === cB) return true;
+  if (nameA && nameB && crewTokensMatch(nameA, nameB)) return true;
   const nA = normalizeCrewIdentity(nameA);
   const nB = normalizeCrewIdentity(nameB);
-  if (nA && nB && (nA === nB || nA.includes(nB) || nB.includes(nA))) return true;
+  if (nA && nB && (nA === nB || (nB.length >= 6 && nA.includes(nB)) || (nA.length >= 6 && nB.includes(nA)))) return true;
   return false;
-}
-
-function findInstructorInExcelRow(row, headers, studentCode, studentName) {
-  if (!Array.isArray(row) || !Array.isArray(headers)) return null;
-  const skipHeaderRe = /^(#|flight\s*#|registration|model|base|departure|arrival|date|start|taxi|end|flight\s*type|type|hobbs|lessons|status|duration|block|time|landings?|cycles?|fuel|route)$/i;
-
-  const isValidInstructorMatch = (match) => {
-    if (!match || !match.code) return false;
-    if (String(match.code).trim().toUpperCase() === 'BTM') return false;
-    if (isSameCrewPerson(match.code, match.name, studentCode, studentName)) return false;
-    return true;
-  };
-
-  for (let i = 0; i < row.length; i++) {
-    const header = cleanStr(headers[i] || '');
-    if (header && skipHeaderRe.test(header)) continue;
-    const rawVal = row[i];
-    if (rawVal instanceof Date) continue;
-    const text = cleanStr(rawVal);
-    if (!text) continue;
-
-    const directMatch = findInstructorByCode(text) || findInstructorByName(text);
-    if (isValidInstructorMatch(directMatch)) {
-      return { name: directMatch.name, code: directMatch.code };
-    }
-
-    const tokens = text.split(/[\s,;/()\-:]+/).filter((t) => /^[A-Za-z0-9]{3,6}$/.test(t));
-    for (const token of tokens) {
-      const tokenMatch = findInstructorByCode(token);
-      if (isValidInstructorMatch(tokenMatch)) {
-        return { name: tokenMatch.name, code: tokenMatch.code };
-      }
-    }
-  }
-
-  return null;
 }
 
 function parseProgramadoExcel(input) {
@@ -3810,6 +3824,8 @@ function parseProgramadoExcel(input) {
     studentCode: headers.findIndex((h) => /^student\s*(code|id)$/i.test(h)),
     instructor: headers.findIndex((h) => h.toLowerCase() === 'instructor'),
     instructorCode: headers.findIndex((h) => /^instructor\s*(code|id)$/i.test(h)),
+    supervisor: headers.findIndex((h) => /^supervisor$/i.test(h)),
+    examiner: headers.findIndex((h) => /^examiner|examinador$/i.test(h)),
     flightNumber: headers.findIndex((h) => h.toLowerCase().includes('flight #')),
     pilotCode: headers.findIndex((h) => /^pilot\s*(code|id)$/i.test(h)),
     passenger: headers.findIndex((h) => /passenger|pasajer|pax|companion|safety/i.test(h) && !/(code|id)$/i.test(h)),
@@ -3845,34 +3861,29 @@ function parseProgramadoExcel(input) {
     let instructorCode = colIndex.instructorCode !== -1 ? cleanStr(row[colIndex.instructorCode]) : '';
     let passengerName = colIndex.passenger !== -1 ? cleanStr(row[colIndex.passenger]) : '';
     let passengerCode = colIndex.passengerCode !== -1 ? cleanStr(row[colIndex.passengerCode]) : '';
+    const supervisorName = colIndex.supervisor !== -1 ? cleanStr(row[colIndex.supervisor]) : '';
+    const examinerName = colIndex.examiner !== -1 ? cleanStr(row[colIndex.examiner]) : '';
 
-    // En Private Radar, para alquiler / time building / solo o cuando el instructor va como pasajero:
-    const isRentalOrSolo = /rental|alquiler|time\s*build|solo/i.test(flightType);
-    if (isRentalOrSolo) {
+    // En Private Radar, para alquiler / time building / solo / ferry o cuando el supervisor/pasajero acompaña:
+    const isSinglePilot = isSinglePilotFlightType(flightType);
+    if (isSinglePilot) {
       if (!studentName && pilotName) {
         studentName = pilotName;
         studentCode = pilotCode;
       }
       if ((instructorName || instructorCode) && isSameCrewPerson(instructorCode, instructorName, studentCode, studentName)) {
-        instructorName = passengerName || '';
-        instructorCode = passengerCode || '';
+        instructorName = '';
+        instructorCode = '';
       }
-      if (!instructorName && !instructorCode && (passengerName || passengerCode)) {
-        if (!isSameCrewPerson(passengerCode, passengerName, studentCode, studentName)) {
+      if (!instructorName && !instructorCode) {
+        if (supervisorName && !isSameCrewPerson('', supervisorName, studentCode, studentName)) {
+          instructorName = supervisorName;
+        } else if (examinerName && !isSameCrewPerson('', examinerName, studentCode, studentName)) {
+          instructorName = examinerName;
+        } else if ((passengerName || passengerCode) && !isSameCrewPerson(passengerCode, passengerName, studentCode, studentName)) {
           const resolvedPax = resolveInstructorFromPassenger(passengerCode, passengerName);
           instructorName = resolvedPax.name;
           instructorCode = resolvedPax.code;
-        }
-      }
-      if (!instructorName && !instructorCode) {
-        const scannedInst = findInstructorInExcelRow(row, headers, studentCode, studentName);
-        if (scannedInst) {
-          instructorName = scannedInst.name;
-          instructorCode = scannedInst.code;
-          if (!passengerName && !passengerCode) {
-            passengerName = scannedInst.name;
-            passengerCode = scannedInst.code;
-          }
         }
       }
       if (instructorName || instructorCode) {
@@ -3881,10 +3892,12 @@ function parseProgramadoExcel(input) {
           (instructorName && findInstructorByName(instructorName));
         const isPax = (passengerName && isSameCrewPerson(instructorCode, instructorName, passengerCode, passengerName)) ||
           (passengerCode && instructorCode && instructorCode.toUpperCase() === passengerCode.toUpperCase());
+        const isSupOrExam = (supervisorName && isSameCrewPerson('', instructorName, '', supervisorName)) ||
+          (examinerName && isSameCrewPerson('', instructorName, '', examinerName));
         if (matchInst) {
           instructorName = matchInst.name;
           instructorCode = matchInst.code;
-        } else if (!isPax) {
+        } else if (!isPax && !isSupOrExam) {
           instructorName = '';
           instructorCode = '';
         }
@@ -3894,12 +3907,16 @@ function parseProgramadoExcel(input) {
         studentName = pilotName;
         studentCode = pilotCode;
       }
-      if (!instructorName && passengerName) {
+      if (!instructorName && examinerName) {
+        instructorName = examinerName;
+      } else if (!instructorName && supervisorName) {
+        instructorName = supervisorName;
+      } else if (!instructorName && passengerName) {
         instructorName = passengerName;
         instructorCode = passengerCode;
       }
 
-      // Si no hay instructor explícito pero el piloto o pasajero es instructor de la escuela:
+      // Si no hay instructor explícito pero el piloto es instructor de la escuela:
       if (!instructorName && !instructorCode && pilotName) {
         const matchInstByPilot = findInstructorByName(pilotName) || findInstructorByCode(pilotCode);
         if (matchInstByPilot) {
@@ -3918,10 +3935,10 @@ function parseProgramadoExcel(input) {
     }
 
     if (studentCode && !studentName) {
-      const matchStu = findStudentByCode(studentCode);
+      const matchStu = findStudentByCode(studentCode) || (isSinglePilot ? findInstructorByCode(studentCode) : null);
       if (matchStu) studentName = matchStu.name;
     } else if (studentName && !studentCode) {
-      const matchStu = findStudentByName(studentName);
+      const matchStu = isSinglePilot ? findSinglePilotCrewByName(studentName, flightType) : findStudentByName(studentName);
       if (matchStu) studentCode = matchStu.code;
     }
 
@@ -3941,6 +3958,8 @@ function parseProgramadoExcel(input) {
       instructorCode,
       passengerName,
       passengerCode,
+      supervisorName,
+      examinerName,
       lessons: cleanStr(row[colIndex.lessons]),
       comments: cleanStr(row[colIndex.comments]),
       status: cleanStr(row[colIndex.status]),
@@ -4052,7 +4071,7 @@ function parseVoladoExcel(input) {
     const blockMinutes = calculateMinutesBetween(blockStart, end);
 
     const flightType = cleanStr(row[colIndex.flightType]) || 'Instruction';
-    const isRentalOrSoloFlight = /rental|alquiler|time\s*build|solo/i.test(flightType);
+    const isSinglePilotFlight = isSinglePilotFlightType(flightType);
 
     // Extraer miembros de tripulación e identificadores de código
     let studentName = '';
@@ -4073,7 +4092,7 @@ function parseVoladoExcel(input) {
 
       if (!fullName && !code) continue;
 
-      if (func.includes('DUAL')) {
+      if (func.includes('DUAL') || func.includes('PICUS') || func.includes('SPIC')) {
         studentName = fullName;
         studentCode = code;
       } else if (func.includes('SUPER')) {
@@ -4089,7 +4108,7 @@ function parseVoladoExcel(input) {
           pilotName = fullName;
           pilotCode = code;
         }
-        if (isRentalOrSoloFlight) {
+        if (isSinglePilotFlight) {
           if (!studentName && !studentCode) {
             studentName = fullName;
             studentCode = code;
@@ -4101,7 +4120,7 @@ function parseVoladoExcel(input) {
           instructorName = fullName;
           instructorCode = code;
         }
-      } else if (isRentalOrSoloFlight && !passengerName && !passengerCode) {
+      } else if (isSinglePilotFlight && !passengerName && !passengerCode) {
         if (!isSameCrewPerson(code, fullName, studentCode || pilotCode, studentName || pilotName)) {
           passengerName = fullName;
           passengerCode = code;
@@ -4134,7 +4153,7 @@ function parseVoladoExcel(input) {
       }
     }
 
-    if (isRentalOrSoloFlight) {
+    if (isSinglePilotFlight) {
       if (!studentName && pilotName) {
         studentName = pilotName;
         studentCode = pilotCode;
@@ -4145,12 +4164,12 @@ function parseVoladoExcel(input) {
         instructorName = '';
         instructorCode = '';
       }
-      // En time building no poner el mismo alumno como instructor
+      // En vuelos de piloto único no poner el mismo piloto/alumno como instructor
       if ((instructorName || instructorCode) && isSameCrewPerson(instructorCode, instructorName, studentCode, studentName)) {
         instructorName = '';
         instructorCode = '';
       }
-      // Si no hay instructor pero sí pasajero (ej. Time Building: alumno PIC y profesor PAX), asignarlo automáticamente
+      // Solo asignar acompañante/instructor si aparece explícitamente como pasajero (PAX / 2.º tripulante)
       if (!instructorName && !instructorCode && (passengerName || passengerCode)) {
         if (!isSameCrewPerson(passengerCode, passengerName, studentCode, studentName)) {
           const resolvedPax = resolveInstructorFromPassenger(passengerCode, passengerName);
@@ -4158,18 +4177,6 @@ function parseVoladoExcel(input) {
           instructorCode = resolvedPax.code;
         }
       }
-      if (!instructorName && !instructorCode) {
-        const scannedInst = findInstructorInExcelRow(row, headers, studentCode, studentName);
-        if (scannedInst) {
-          instructorName = scannedInst.name;
-          instructorCode = scannedInst.code;
-          if (!passengerName && !passengerCode) {
-            passengerName = scannedInst.name;
-            passengerCode = scannedInst.code;
-          }
-        }
-      }
-      // El instructor debe salir del catálogo de instructores o del pasajero acompañante
       if (instructorName || instructorCode) {
         const matchInst = (instructorCode && findInstructorByCode(instructorCode)) ||
           (instructorName && findInstructorByCode(instructorName)) ||
@@ -4230,6 +4237,96 @@ function parseVoladoExcel(input) {
   return flights;
 }
 
+function normalizeMatchedCrewFields({
+  flightType,
+  studentName = '',
+  studentCode = '',
+  instructorName = '',
+  instructorCode = '',
+  pilotName = '',
+  pilotCode = '',
+  passengerName = '',
+  passengerCode = '',
+  supervisorName = '',
+  examinerName = ''
+}) {
+  const isSinglePilot = isSinglePilotFlightType(flightType);
+
+  if (studentCode && !studentName) {
+    const stu = findStudentByCode(studentCode) || (isSinglePilot ? findInstructorByCode(studentCode) : null);
+    if (stu) studentName = stu.name;
+  } else if (studentName && !studentCode) {
+    const stu = isSinglePilot ? findSinglePilotCrewByName(studentName, flightType) : findStudentByName(studentName);
+    if (stu) studentCode = stu.code;
+  }
+
+  if (isSinglePilot) {
+    if (!studentName && pilotName) {
+      studentName = pilotName;
+      studentCode = studentCode || pilotCode;
+    }
+    if ((instructorName || instructorCode) && isSameCrewPerson(instructorCode, instructorName, studentCode, studentName)) {
+      instructorName = '';
+      instructorCode = '';
+    }
+    if (!instructorName && !instructorCode && (passengerName || passengerCode)) {
+      if (!isSameCrewPerson(passengerCode, passengerName, studentCode, studentName)) {
+        const resolvedPax = resolveInstructorFromPassenger(passengerCode, passengerName);
+        instructorName = resolvedPax.name;
+        instructorCode = resolvedPax.code;
+      }
+    }
+    if (instructorName || instructorCode) {
+      const matchInst = (instructorCode && findInstructorByCode(instructorCode)) ||
+        (instructorName && findInstructorByCode(instructorName)) ||
+        (instructorName && findInstructorByName(instructorName));
+      const isPax = (passengerName && isSameCrewPerson(instructorCode, instructorName, passengerCode, passengerName)) ||
+        (passengerCode && instructorCode && instructorCode.toUpperCase() === passengerCode.toUpperCase());
+      const isSupOrExam = (supervisorName && isSameCrewPerson('', instructorName, '', supervisorName)) ||
+        (examinerName && isSameCrewPerson('', instructorName, '', examinerName));
+      if (matchInst) {
+        instructorName = matchInst.name;
+        instructorCode = matchInst.code;
+      } else if (!isPax && !isSupOrExam) {
+        instructorName = '';
+        instructorCode = '';
+      }
+    }
+  } else {
+    if (instructorCode && !instructorName) {
+      const inst = findInstructorByCode(instructorCode);
+      if (inst) instructorName = inst.name;
+    } else if (instructorName && !instructorCode) {
+      const inst = findInstructorByName(instructorName);
+      if (inst) instructorCode = inst.code;
+    } else if (!instructorName && !instructorCode && pilotName) {
+      const inst = findInstructorByName(pilotName) || findInstructorByCode(pilotCode);
+      if (inst) {
+        instructorName = inst.name;
+        instructorCode = inst.code;
+      }
+    } else if (!instructorName && !instructorCode && (passengerName || passengerCode)) {
+      const resolvedPax = resolveInstructorFromPassenger(passengerCode, passengerName);
+      if (resolvedPax.matchedCatalog) {
+        instructorName = resolvedPax.name;
+        instructorCode = resolvedPax.code;
+      }
+    }
+  }
+
+  return {
+    isSinglePilot,
+    studentName,
+    studentCode,
+    instructorName,
+    instructorCode,
+    pilotName,
+    pilotCode,
+    passengerName,
+    passengerCode
+  };
+}
+
 function matchFlightsAndCalculateDeviations(bookings, flights) {
   const assignedFlights = new Set();
   const results = [];
@@ -4260,9 +4357,15 @@ function matchFlightsAndCalculateDeviations(bookings, flights) {
           f.registration === booking.registration &&
           bookingCrewMatchesLeg(booking, f) &&
           !hasMoreSpecificBookingForLeg(booking, f, bookings) &&
-          ((booking.studentName && f.studentName === booking.studentName) ||
-            (booking.pilotName && f.pilotName === booking.pilotName) ||
-            (booking.instructorName && f.instructorName === booking.instructorName))
+          (((booking.studentName || booking.studentCode) &&
+            (f.studentName || f.studentCode) &&
+            crewIdentityMatches(booking.studentName, f.studentName, f.studentCode, booking.studentCode)) ||
+            ((booking.pilotName || booking.pilotCode) &&
+              (f.pilotName || f.pilotCode) &&
+              crewIdentityMatches(booking.pilotName, f.pilotName, f.pilotCode, booking.pilotCode)) ||
+            ((booking.instructorName || booking.instructorCode) &&
+              (f.instructorName || f.instructorCode) &&
+              crewIdentityMatches(booking.instructorName, f.instructorName, f.instructorCode, booking.instructorCode)))
       );
 
       if (fallbackLeg) {
@@ -4289,75 +4392,29 @@ function matchFlightsAndCalculateDeviations(bookings, flights) {
       status = 'EARLY';
     }
 
-    let studentName = matchedLegs[0]?.studentName || booking.studentName || '';
-    let studentCode = matchedLegs[0]?.studentCode || booking.studentCode || '';
-    let instructorName = matchedLegs[0]?.instructorName || booking.instructorName || '';
-    let instructorCode = matchedLegs[0]?.instructorCode || booking.instructorCode || '';
-    let pilotName = matchedLegs[0]?.pilotName || booking.pilotName || '';
-    let pilotCode = matchedLegs[0]?.pilotCode || booking.pilotCode || '';
-    let passengerName = matchedLegs[0]?.passengerName || booking.passengerName || '';
-    let passengerCode = matchedLegs[0]?.passengerCode || booking.passengerCode || '';
-
-    // Auto-completar indicativo de alumno desde catálogo o nombre si falta
-    if (studentCode && !studentName) {
-      const stu = findStudentByCode(studentCode);
-      if (stu) studentName = stu.name;
-    } else if (studentName && !studentCode) {
-      const stu = findStudentByName(studentName);
-      if (stu) studentCode = stu.code;
-    }
-
-    const isRentalFlight = /rental|alquiler|time\s*build|solo/i.test(booking.flightType || matchedLegs[0]?.flightType || '');
-
-    if (isRentalFlight) {
-      // En time building el alumno es siempre alumno, nunca instructor
-      if ((instructorName || instructorCode) && isSameCrewPerson(instructorCode, instructorName, studentCode, studentName)) {
-        instructorName = '';
-        instructorCode = '';
-      }
-      if (!instructorName && !instructorCode && (passengerName || passengerCode)) {
-        if (!isSameCrewPerson(passengerCode, passengerName, studentCode, studentName)) {
-          const resolvedPax = resolveInstructorFromPassenger(passengerCode, passengerName);
-          instructorName = resolvedPax.name;
-          instructorCode = resolvedPax.code;
-        }
-      }
-      if (instructorName || instructorCode) {
-        const matchInst = (instructorCode && findInstructorByCode(instructorCode)) ||
-          (instructorName && findInstructorByCode(instructorName)) ||
-          (instructorName && findInstructorByName(instructorName));
-        const isPax = (passengerName && isSameCrewPerson(instructorCode, instructorName, passengerCode, passengerName)) ||
-          (passengerCode && instructorCode && instructorCode.toUpperCase() === passengerCode.toUpperCase());
-        if (matchInst) {
-          instructorName = matchInst.name;
-          instructorCode = matchInst.code;
-        } else if (!isPax) {
-          instructorName = '';
-          instructorCode = '';
-        }
-      }
-    } else {
-      // Auto-completar indicativo de instructor desde catálogo o nombre si falta (solo instrucción regular)
-      if (instructorCode && !instructorName) {
-        const inst = findInstructorByCode(instructorCode);
-        if (inst) instructorName = inst.name;
-      } else if (instructorName && !instructorCode) {
-        const inst = findInstructorByName(instructorName);
-        if (inst) instructorCode = inst.code;
-      } else if (!instructorName && !instructorCode && pilotName) {
-        const inst = findInstructorByName(pilotName) || findInstructorByCode(pilotCode);
-        if (inst) {
-          instructorName = inst.name;
-          instructorCode = inst.code;
-        }
-      } else if (!instructorName && !instructorCode && (passengerName || passengerCode)) {
-        const resolvedPax = resolveInstructorFromPassenger(passengerCode, passengerName);
-        if (resolvedPax.matchedCatalog) {
-          instructorName = resolvedPax.name;
-          instructorCode = resolvedPax.code;
-        }
-      }
-    }
+    const normalizedCrew = normalizeMatchedCrewFields({
+      flightType: booking.flightType || matchedLegs[0]?.flightType || '',
+      studentName: matchedLegs[0]?.studentName || booking.studentName || '',
+      studentCode: matchedLegs[0]?.studentCode || booking.studentCode || '',
+      instructorName: matchedLegs[0]?.instructorName || booking.instructorName || '',
+      instructorCode: matchedLegs[0]?.instructorCode || booking.instructorCode || '',
+      pilotName: matchedLegs[0]?.pilotName || booking.pilotName || '',
+      pilotCode: matchedLegs[0]?.pilotCode || booking.pilotCode || '',
+      passengerName: matchedLegs[0]?.passengerName || booking.passengerName || '',
+      passengerCode: matchedLegs[0]?.passengerCode || booking.passengerCode || '',
+      supervisorName: booking.supervisorName || '',
+      examinerName: booking.examinerName || ''
+    });
+    const {
+      studentName,
+      studentCode,
+      instructorName,
+      instructorCode,
+      pilotName,
+      pilotCode,
+      passengerName,
+      passengerCode
+    } = normalizedCrew;
 
     const routeParts = [];
     for (const l of matchedLegs) {
@@ -4474,72 +4531,29 @@ function createFlightsFromProgramado(bookings, prefillWithSched = true) {
     const deviationMinutes = 0;
     const status = 'ON_TIME';
 
-    let studentName = b.studentName || '';
-    let studentCode = b.studentCode || '';
-    let instructorName = b.instructorName || '';
-    let instructorCode = b.instructorCode || '';
-    let pilotName = b.pilotName || '';
-    let pilotCode = b.pilotCode || '';
-    let passengerName = b.passengerName || '';
-    let passengerCode = b.passengerCode || '';
-
-    if (studentCode && !studentName) {
-      const stu = findStudentByCode(studentCode);
-      if (stu) studentName = stu.name;
-    } else if (studentName && !studentCode) {
-      const stu = findStudentByName(studentName);
-      if (stu) studentCode = stu.code;
-    }
-
-    const isRentalFlight = /rental|alquiler|time\s*build|solo/i.test(b.flightType || '');
-
-    if (isRentalFlight) {
-      if ((instructorName || instructorCode) && isSameCrewPerson(instructorCode, instructorName, studentCode, studentName)) {
-        instructorName = '';
-        instructorCode = '';
-      }
-      if (!instructorName && !instructorCode && (passengerName || passengerCode)) {
-        if (!isSameCrewPerson(passengerCode, passengerName, studentCode, studentName)) {
-          const resolvedPax = resolveInstructorFromPassenger(passengerCode, passengerName);
-          instructorName = resolvedPax.name;
-          instructorCode = resolvedPax.code;
-        }
-      }
-      if (instructorName || instructorCode) {
-        const matchInst = (instructorCode && findInstructorByCode(instructorCode)) ||
-          (instructorName && findInstructorByCode(instructorName)) ||
-          (instructorName && findInstructorByName(instructorName));
-        const isPax = (passengerName && isSameCrewPerson(instructorCode, instructorName, passengerCode, passengerName)) ||
-          (passengerCode && instructorCode && instructorCode.toUpperCase() === passengerCode.toUpperCase());
-        if (matchInst) {
-          instructorName = matchInst.name;
-          instructorCode = matchInst.code;
-        } else if (!isPax) {
-          instructorName = '';
-          instructorCode = '';
-        }
-      }
-    } else {
-      if (instructorCode && !instructorName) {
-        const inst = findInstructorByCode(instructorCode);
-        if (inst) instructorName = inst.name;
-      } else if (instructorName && !instructorCode) {
-        const inst = findInstructorByName(instructorName);
-        if (inst) instructorCode = inst.code;
-      } else if (!instructorName && !instructorCode && pilotName) {
-        const inst = findInstructorByName(pilotName) || findInstructorByCode(pilotCode);
-        if (inst) {
-          instructorName = inst.name;
-          instructorCode = inst.code;
-        }
-      } else if (!instructorName && !instructorCode && (passengerName || passengerCode)) {
-        const resolvedPax = resolveInstructorFromPassenger(passengerCode, passengerName);
-        if (resolvedPax.matchedCatalog) {
-          instructorName = resolvedPax.name;
-          instructorCode = resolvedPax.code;
-        }
-      }
-    }
+    const {
+      isSinglePilot: isRentalFlight,
+      studentName,
+      studentCode,
+      instructorName,
+      instructorCode,
+      pilotName,
+      pilotCode,
+      passengerName,
+      passengerCode
+    } = normalizeMatchedCrewFields({
+      flightType: b.flightType || '',
+      studentName: b.studentName || '',
+      studentCode: b.studentCode || '',
+      instructorName: b.instructorName || '',
+      instructorCode: b.instructorCode || '',
+      pilotName: b.pilotName || '',
+      pilotCode: b.pilotCode || '',
+      passengerName: b.passengerName || '',
+      passengerCode: b.passengerCode || '',
+      supervisorName: b.supervisorName || '',
+      examinerName: b.examinerName || ''
+    });
 
     if (studentCode || studentName) registerStudentInCatalog(studentCode, studentName, false);
     if (!isRentalFlight && (instructorCode || instructorName)) {
